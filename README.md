@@ -153,6 +153,6 @@ Este repositorio busca que el código sea independiente de Google Drive. Drive p
 
 ---
 
-## 10. Frase para la memoria
+## ACLARACIÓN
 
 > Aunque el desarrollo experimental inicial se realizó en Google Colab, el código final se reorganizó en una estructura modular de Python, separando la arquitectura del modelo, la carga de datos, las funciones de pérdida, el entrenamiento, la inferencia y la evaluación. Esta organización facilita la reproducibilidad de los experimentos y permite reutilizar los componentes del sistema en futuras ampliaciones.
