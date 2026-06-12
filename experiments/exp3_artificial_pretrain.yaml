@@ -1,0 +1,3 @@
+experiment: C_SYNTH_PRETRAIN
+description: Preentrenamiento sintético del modelo completo.
+use_synthetic_dataset: true

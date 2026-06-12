@@ -1,0 +1,5 @@
+experiment: C_NSYNTH_FINETUNE
+description: Fine-tuning sobre NSynth tras preentrenamiento artificial.
+use_synthetic_dataset: false
+nsynth_families: [keyboard]
+nsynth_sources: [electronic]

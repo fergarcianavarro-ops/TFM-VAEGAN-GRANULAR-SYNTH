@@ -1,0 +1,3 @@
+experiment: A_RECON_BASE
+description: Reconstrucción básica sobre señales artificiales.
+use_synthetic_dataset: true

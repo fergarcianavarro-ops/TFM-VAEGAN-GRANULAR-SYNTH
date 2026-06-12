@@ -1,0 +1,5 @@
+experiment: B_VAE_RNN_SUAVE
+description: VAE + RNN suave sobre NSynth filtrado.
+use_synthetic_dataset: false
+nsynth_families: [keyboard]
+nsynth_sources: [electronic]
