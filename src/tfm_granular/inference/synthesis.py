@@ -1,19 +1,18 @@
-from ..common import *
-from ..models.overlap_add import overlap_add
-from ..models.vae_rnn_gan import VaeRnnGan
-from ..training.lightning_module import GranularLightningModule
-from ..data.audio_utils import to_numpy_1d, save_wav, save_current_plot
-from ..evaluation.reconstruction import plot_log_spectrogram
+"""Síntesis granular a partir de un codebook latente."""
+from __future__ import annotations
 
-# Valores por defecto. El script de ejecución actualiza estos valores.
-DEVICE = DEFAULT_DEVICE
-SAMPLE_RATE = 16000
-GRAIN_SIZE = 1024
-HOP_SIZE = 512
-G = 32
-AUDIO_OUT_DIR = "audios"
-PLOT_DIR = "figures"
-CFG = {"name": "default"}
+import json
+import math
+from pathlib import Path
+from typing import Optional
+
+import matplotlib.pyplot as plt
+import numpy as np
+import torch
+
+from ..data.audio_utils import save_figure, save_wav, to_numpy_1d
+from ..evaluation.metrics import plot_log_spectrogram
+from ..models.overlap_add import overlap_add
 
 SYNTH_CONFIGS = {
     "oklou_like": {
@@ -22,7 +21,7 @@ SYNTH_CONFIGS = {
         "jitter": 0.02,
         "use_rnn": True,
         "apply_postnet": True,
-        "description": "Textura suave, aérea, granular y delicada.",
+        "description": "Textura suave, aérea y granular.",
     },
     "smooth_pad": {
         "duration_seconds": 5.0,
@@ -30,7 +29,7 @@ SYNTH_CONFIGS = {
         "jitter": 0.01,
         "use_rnn": True,
         "apply_postnet": True,
-        "description": "Pad granular suave con evolución lenta.",
+        "description": "Pad granular con evolución lenta.",
     },
     "chaotic_grains": {
         "duration_seconds": 4.0,
@@ -42,37 +41,38 @@ SYNTH_CONFIGS = {
     },
 }
 
-print("SYNTH_CONFIGS definido.")
 
-
-def interpolate_trajectory(codebook: torch.Tensor, n_grains: int, segment_length: int = 32, jitter: float = 0.05, seed: Optional[int] = None) -> torch.Tensor:
+def interpolate_trajectory(
+    codebook: torch.Tensor,
+    n_grains: int,
+    segment_length: int = 32,
+    jitter: float = 0.05,
+    seed: Optional[int] = None,
+) -> torch.Tensor:
+    if len(codebook) == 0:
+        raise ValueError("El codebook está vacío.")
+    generator = torch.Generator(device=codebook.device)
     if seed is not None:
-        torch.manual_seed(seed)
-
-    segment_length = max(1, segment_length)
-    n_cp = math.ceil(n_grains / segment_length) + 1
-
-    idx = torch.randint(0, len(codebook), (n_cp,), device=codebook.device)
-    cps = codebook[idx]
-
-    traj = []
-    for i in range(n_cp - 1):
-        for t in range(segment_length):
-            alpha = t / max(1, segment_length - 1)
-            z_interp = (1.0 - alpha) * cps[i] + alpha * cps[i + 1]
-            traj.append(z_interp)
-
-    traj = torch.stack(traj[:n_grains])
-
+        generator.manual_seed(seed)
+    segment_length = max(1, int(segment_length))
+    n_control = math.ceil(n_grains / segment_length) + 1
+    indices = torch.randint(0, len(codebook), (n_control,), generator=generator, device=codebook.device)
+    controls = codebook[indices]
+    trajectory = []
+    for index in range(n_control - 1):
+        for step in range(segment_length):
+            alpha = step / max(1, segment_length - 1)
+            trajectory.append((1 - alpha) * controls[index] + alpha * controls[index + 1])
+    result = torch.stack(trajectory[:n_grains])
     if jitter > 0:
-        traj = traj + jitter * torch.randn_like(traj)
-
-    return traj.unsqueeze(0)
+        noise = torch.randn(result.shape, generator=generator, device=result.device, dtype=result.dtype)
+        result = result + jitter * noise
+    return result.unsqueeze(0)
 
 
 @torch.no_grad()
 def synthesize_from_codebook(
-    model: VaeRnnGan,
+    model,
     codebook: torch.Tensor,
     duration_seconds: float,
     sample_rate: int,
@@ -88,220 +88,75 @@ def synthesize_from_codebook(
 ) -> torch.Tensor:
     model = model.to(device).eval()
     codebook = codebook.to(device)
-
-    T_total = int(duration_seconds * sample_rate)
-    n_grains = math.ceil((T_total - grain_size) / hop_size) + 1
-    n_grains = max(1, n_grains)
-
+    total_samples = int(duration_seconds * sample_rate)
+    n_grains = max(1, math.ceil(max(0, total_samples - grain_size) / hop_size) + 1)
     n_blocks = math.ceil(n_grains / g)
-    n_grains_padded = n_blocks * g
-
-    print(f"Síntesis: {duration_seconds:.2f}s → {n_grains} granos → {n_blocks} bloques de {g}")
-
-    traj = interpolate_trajectory(
-        codebook=codebook,
-        n_grains=n_grains_padded,
-        segment_length=segment_length,
-        jitter=jitter,
-        seed=seed
+    trajectory = interpolate_trajectory(
+        codebook, n_blocks * g, segment_length=segment_length, jitter=jitter, seed=seed
     ).to(device)
-
-    all_grains = []
-    for b in range(n_blocks):
-        z_block = traj[:, b * g : (b + 1) * g, :]
-
+    decoded = []
+    for block in range(n_blocks):
+        latent = trajectory[:, block * g : (block + 1) * g]
         if use_rnn:
-            z_block = model.rnn(z_block)
-
-        grains_b = model.decoder(z_block)
-        all_grains.append(grains_b)
-
-    all_grains = torch.cat(all_grains, dim=1)
-    all_grains = all_grains[:, :n_grains, :]
-
-    wav = overlap_add(all_grains, hop_size)
-
+            latent = model.rnn(latent)
+        decoded.append(model.decoder(latent))
+    grains = torch.cat(decoded, dim=1)[:, :n_grains]
+    waveform = overlap_add(grains, hop_size)
     if apply_postnet:
-        wav = model.postnet(wav)
+        waveform = model.postnet(waveform)
+    waveform = waveform.squeeze(0)[:total_samples]
+    return (waveform / waveform.abs().max().clamp_min(1e-8)).cpu()
 
-    wav = wav.squeeze(0)[:T_total]
-    wav = wav / (wav.abs().max() + 1e-8)
 
-    return wav.detach().cpu()
+def _save_synth_plot(waveform: torch.Tensor, sample_rate: int, output_path: Path, title: str) -> str:
+    array = to_numpy_1d(waveform)
+    time = np.arange(len(array)) / sample_rate
+    fig, axes = plt.subplots(2, 1, figsize=(12, 7))
+    axes[0].plot(time, array, linewidth=0.7)
+    axes[0].set_title(f"Waveform — {title}")
+    axes[0].set_xlabel("Tiempo (s)")
+    image = plot_log_spectrogram(axes[1], array, sample_rate, f"Espectrograma — {title}")
+    fig.colorbar(image, ax=axes[1], label="dB")
+    fig.tight_layout()
+    return save_figure(fig, output_path)
 
-def plot_synth_waveform_and_spectrogram(
-    wav,
-    sample_rate,
-    title,
-    filename_prefix,
-    subdir
-):
-    """
-    Guarda dos plots por cada audio generado:
-    1. waveform
-    2. espectrograma
-    """
-    wav_np = to_numpy_1d(wav)
-    t = np.arange(len(wav_np)) / sample_rate
-
-    plot_subdir = os.path.join(subdir, "plots")
-    os.makedirs(os.path.join(PLOT_DIR, plot_subdir), exist_ok=True)
-
-    # ======================================================
-    # 1. Waveform generado
-    # ======================================================
-    fig, ax = plt.subplots(figsize=(13, 4))
-
-    ax.plot(
-        t,
-        wav_np,
-        lw=0.75,
-        color="steelblue",
-        alpha=0.95
-    )
-
-    ax.set_title(
-        f"Waveform generado — {title}",
-        fontsize=13,
-        fontweight="bold"
-    )
-    ax.set_xlabel("Tiempo (s)")
-    ax.set_ylabel("Amplitud")
-    ax.grid(True, alpha=0.25)
-
-    sns.despine(ax=ax)
-
-    plt.tight_layout()
-
-    save_current_plot(
-        f"{filename_prefix}_waveform.png",
-        subdir=plot_subdir
-    )
-
-    plt.show()
-
-    # ======================================================
-    # 2. Espectrograma generado
-    # ======================================================
-    fig, ax = plt.subplots(figsize=(13, 4.8))
-
-    img = plot_log_spectrogram(
-        ax,
-        wav_np,
-        sample_rate,
-        f"Espectrograma generado — {title}",
-        n_fft=512,
-        hop_length=128
-    )
-
-    cbar = fig.colorbar(
-        img,
-        ax=ax,
-        format="%+2.0f dB",
-        shrink=0.9
-    )
-    cbar.set_label("Magnitud (dB)")
-
-    sns.despine(ax=ax, left=False, bottom=False)
-
-    plt.tight_layout()
-
-    save_current_plot(
-        f"{filename_prefix}_spectrogram.png",
-        subdir=plot_subdir
-    )
-
-    plt.show()
 
 def generate_synth_configs(
-    model,
-    codebook,
-    configs=SYNTH_CONFIGS,
-    seed=42,
-    subdir=None
-):
-    if subdir is None:
-        subdir = os.path.join(CFG["name"], "synthesis")
-
-    out_dir = os.path.join(AUDIO_OUT_DIR, subdir)
-    os.makedirs(out_dir, exist_ok=True)
-
+    lightning_model,
+    codebook: torch.Tensor,
+    cfg: dict,
+    audio_dir: str | Path,
+    plot_dir: str | Path,
+    configs: dict | None = None,
+    seed: int = 42,
+) -> dict:
+    configs = configs or SYNTH_CONFIGS
+    audio_root, plot_root = Path(audio_dir), Path(plot_dir)
+    audio_root.mkdir(parents=True, exist_ok=True)
+    plot_root.mkdir(parents=True, exist_ok=True)
     results = {}
-
-    vae_model = model.model if isinstance(model, GranularLightningModule) else model
-
-    for name, cfg in configs.items():
-        print("\n" + "─" * 60)
-        print(f"Config: {name}")
-        print(cfg["description"])
-
-        wav = synthesize_from_codebook(
-            model=vae_model,
+    for name, synth_cfg in configs.items():
+        waveform = synthesize_from_codebook(
+            model=lightning_model.model,
             codebook=codebook,
-            duration_seconds=cfg["duration_seconds"],
-            sample_rate=SAMPLE_RATE,
-            grain_size=GRAIN_SIZE,
-            hop_size=HOP_SIZE,
-            g=G,
-            segment_length=cfg["segment_length"],
-            jitter=cfg["jitter"],
-            use_rnn=cfg["use_rnn"],
-            apply_postnet=cfg["apply_postnet"],
-            device=DEVICE,
+            duration_seconds=synth_cfg["duration_seconds"],
+            sample_rate=cfg["sample_rate"],
+            grain_size=cfg["grain_size"],
+            hop_size=cfg["hop_size"],
+            g=cfg["g"],
+            segment_length=synth_cfg["segment_length"],
+            jitter=synth_cfg["jitter"],
+            use_rnn=synth_cfg["use_rnn"] and cfg["use_rnn"],
+            apply_postnet=synth_cfg["apply_postnet"] and cfg["use_postnet"],
+            device=cfg["device"],
             seed=seed,
         )
-
-        # ======================================================
-        # Guardar audio
-        # ======================================================
-        wav_path = os.path.join(out_dir, f"synth_{name}.wav")
-        save_wav(wav, wav_path, SAMPLE_RATE)
-
-        # ======================================================
-        # Guardar metadata/config
-        # ======================================================
-        meta_path = os.path.join(out_dir, f"synth_{name}_config.json")
-
-        metadata = {
-            "name": name,
-            "description": cfg.get("description", ""),
-            "duration_seconds": cfg.get("duration_seconds"),
-            "segment_length": cfg.get("segment_length"),
-            "jitter": cfg.get("jitter"),
-            "use_rnn": cfg.get("use_rnn"),
-            "apply_postnet": cfg.get("apply_postnet"),
-            "seed": seed,
-            "wav_path": wav_path,
-        }
-
-        with open(meta_path, "w") as f:
-            json.dump(metadata, f, indent=4)
-
-        print(f"Audio generado guardado en: {wav_path}")
-        print(f"Metadata guardada en: {meta_path}")
-
-        # ======================================================
-        # Plot waveform + espectrograma
-        # ======================================================
-        plot_synth_waveform_and_spectrogram(
-            wav=wav,
-            sample_rate=SAMPLE_RATE,
-            title=name,
-            filename_prefix=f"synth_{name}",
-            subdir=subdir
-        )
-
-        # ======================================================
-        # Mostrar audio en Colab
-        # ======================================================
-        display(Audio(to_numpy_1d(wav), rate=SAMPLE_RATE))
-
-        results[name] = {
-            "wav": wav,
-            "path": wav_path,
-            "config": cfg,
-            "metadata": metadata,
-        }
-
+        wav_path = audio_root / f"synth_{name}.wav"
+        plot_path = plot_root / f"synth_{name}.png"
+        metadata_path = audio_root / f"synth_{name}.json"
+        save_wav(waveform, wav_path, cfg["sample_rate"])
+        _save_synth_plot(waveform, cfg["sample_rate"], plot_path, name)
+        metadata = {**synth_cfg, "wav_path": str(wav_path), "plot_path": str(plot_path), "seed": seed}
+        metadata_path.write_text(json.dumps(metadata, indent=2, ensure_ascii=False), encoding="utf-8")
+        results[name] = metadata
     return results
-

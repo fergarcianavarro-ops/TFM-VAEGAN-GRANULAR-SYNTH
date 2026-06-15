@@ -1,29 +1,33 @@
-"""
-Utilidad para preparar la carpeta audios/ con nombres claros.
-
-Este script presupone que ya has generado reconstrucciones desde el pipeline.
-Si los archivos origen están en otras rutas, modifica SOURCES o pásalos a mano.
-"""
+"""Copia pares original/reconstrucción a una carpeta de entrega clara."""
 from __future__ import annotations
 
-from pathlib import Path
+import argparse
 import shutil
+from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
 
-TARGETS = {
-    "exp1_artificial": ROOT / "audios" / "exp1_artificial",
-    "exp2_nsynth": ROOT / "audios" / "exp2_nsynth",
-    "exp3_artificial_pretrain": ROOT / "audios" / "exp3_artificial_pretrain",
-    "exp3_nsynth_finetune": ROOT / "audios" / "exp3_nsynth_finetune",
-}
-
-def copy_pair(original: str, reconstruction: str, target_dir: Path, sample_id: int = 1):
+def copy_pairs(source_dir: Path, target_dir: Path, limit: int = 2) -> None:
     target_dir.mkdir(parents=True, exist_ok=True)
-    shutil.copy(original, target_dir / f"sample_{sample_id:02d}_original.wav")
-    shutil.copy(reconstruction, target_dir / f"sample_{sample_id:02d}_reconstruction.wav")
+    originals = sorted(source_dir.glob("sample_*_original.wav"))[:limit]
+    if not originals:
+        raise FileNotFoundError(f"No hay audios originales en: {source_dir}")
+    for original in originals:
+        reconstruction = original.with_name(original.name.replace("_original.wav", "_reconstruction.wav"))
+        if not reconstruction.exists():
+            raise FileNotFoundError(f"Falta la reconstrucción asociada: {reconstruction}")
+        shutil.copy2(original, target_dir / original.name)
+        shutil.copy2(reconstruction, target_dir / reconstruction.name)
+        print(f"Copiados: {original.name} y {reconstruction.name}")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Prepara audios de demo para GitHub/defensa.")
+    parser.add_argument("--source", required=True, help="Carpeta reconstruction generada por el pipeline.")
+    parser.add_argument("--target", required=True, help="Carpeta destino.")
+    parser.add_argument("--limit", type=int, default=2)
+    args = parser.parse_args()
+    copy_pairs(Path(args.source), Path(args.target), args.limit)
+
 
 if __name__ == "__main__":
-    print("Edita este script con las rutas reales de tus audios generados y ejecútalo.")
-    for name, path in TARGETS.items():
-        print(name, "->", path)
+    main()

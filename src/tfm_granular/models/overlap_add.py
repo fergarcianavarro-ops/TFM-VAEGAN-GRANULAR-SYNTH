@@ -1,28 +1,22 @@
-from ..common import *
+"""Reconstrucción de waveform por overlap-add."""
+from __future__ import annotations
+
+import torch
+
 
 def overlap_add(grains: torch.Tensor, hop_size: int) -> torch.Tensor:
-    """
-    Reconstruye waveform desde granos mediante overlap-add.
-    La ventana Hann se aplica aquí, no durante la extracción.
-    """
-    B, g, N = grains.shape
-    T = hop_size * (g - 1) + N
-
-    window = torch.hann_window(N, device=grains.device, dtype=grains.dtype)
-
-    output = torch.zeros(B, T, device=grains.device, dtype=grains.dtype)
-    norm = torch.zeros(B, T, device=grains.device, dtype=grains.dtype)
-
-    for i in range(g):
-        s = i * hop_size
-        e = s + N
-        output[:, s:e] += grains[:, i, :] * window
-        norm[:, s:e] += window
-
-    return output / norm.clamp(min=1e-8)
-
-
-dummy = torch.randn(4, G, GRAIN_SIZE)
-wav = overlap_add(dummy, HOP_SIZE)
-assert wav.shape == (4, T_SIGNAL), f"Error: {wav.shape}"
-print(f"overlap_add OK → {wav.shape}")
+    if grains.ndim != 3:
+        raise ValueError("grains debe tener forma [B, g, grain_size].")
+    if hop_size <= 0:
+        raise ValueError("hop_size debe ser positivo.")
+    batch, n_grains, grain_size = grains.shape
+    output_length = hop_size * (n_grains - 1) + grain_size
+    window = torch.hann_window(grain_size, periodic=False, device=grains.device, dtype=grains.dtype)
+    output = grains.new_zeros(batch, output_length)
+    norm = grains.new_zeros(batch, output_length)
+    for index in range(n_grains):
+        start = index * hop_size
+        end = start + grain_size
+        output[:, start:end] += grains[:, index] * window
+        norm[:, start:end] += window
+    return output / norm.clamp_min(1e-6)

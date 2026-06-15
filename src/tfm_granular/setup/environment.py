@@ -1,39 +1,34 @@
-"""
-Instalación de dependencias para Colab.
+"""Instala dependencias mínimas en entornos interactivos como Colab."""
+from __future__ import annotations
 
-Uso recomendado en Colab:
-    !python -m tfm_granular.setup.environment
-
-En local o VS Code se recomienda usar:
-    pip install -r requirements.txt
-"""
 import importlib.util
 import subprocess
 import sys
 
 PACKAGES = {
     "torch": "torch",
-    "torchaudio": "torchaudio",
     "pytorch-lightning": "pytorch_lightning",
     "librosa": "librosa",
     "soundfile": "soundfile",
-    "seaborn": "seaborn",
     "scikit-learn": "sklearn",
     "pandas": "pandas",
     "matplotlib": "matplotlib",
+    "pyyaml": "yaml",
 }
 
-def install_if_missing(package_name: str, import_name: str | None = None):
-    import_name = import_name or package_name
+
+def install_if_missing(package_name: str, import_name: str) -> None:
     if importlib.util.find_spec(import_name) is None:
         print(f"Instalando {package_name}...")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "-q", package_name])
+        subprocess.check_call([sys.executable, "-m", "pip", "install", package_name])
     else:
-        print(f"{package_name} ya instalado.")
+        print(f"{package_name}: disponible")
 
-def main():
+
+def main() -> None:
     for package, import_name in PACKAGES.items():
         install_if_missing(package, import_name)
+
 
 if __name__ == "__main__":
     main()

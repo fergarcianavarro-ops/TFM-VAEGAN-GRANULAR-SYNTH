@@ -1,37 +1,59 @@
-"""
-Descarga opcional de NSynth test.
-
-Separado del notebook para que las descargas no ensucien el flujo principal.
-"""
+"""Descarga y extracción opcional del subconjunto NSynth test."""
 from __future__ import annotations
 
-import os
-import zipfile
+import argparse
+import tarfile
 import urllib.request
 from pathlib import Path
 
-NSYNTH_TEST_URL = "http://download.magenta.tensorflow.org/datasets/nsynth/nsynth-test.jsonwav.tar.gz"
+from ..config import DATA_DIR
 
-def download_file(url: str, output_path: str | Path):
-    output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    urllib.request.urlretrieve(url, output_path)
-    return output_path
+NSYNTH_TEST_URL = "https://download.magenta.tensorflow.org/datasets/nsynth/nsynth-test.jsonwav.tar.gz"
 
-def download_nsynth_test(target_dir: str | Path = "data/raw/nsynth"):
-    """
-    Descarga el paquete de NSynth test en target_dir.
-    Nota: el archivo oficial es .tar.gz; para extracción robusta se recomienda
-    hacerlo desde terminal con tar si el entorno lo permite.
-    """
-    target_dir = Path(target_dir)
-    target_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = target_dir / "nsynth-test.jsonwav.tar.gz"
-    if archive_path.exists():
-        print("Archivo ya descargado:", archive_path)
-        return archive_path
-    print("Descargando NSynth test...")
-    return download_file(NSYNTH_TEST_URL, archive_path)
+
+def download_nsynth_test(
+    target_dir: str | Path = DATA_DIR / "nsynth",
+    extract: bool = True,
+    force: bool = False,
+) -> Path:
+    target = Path(target_dir).expanduser().resolve()
+    target.mkdir(parents=True, exist_ok=True)
+    archive = target / "nsynth-test.jsonwav.tar.gz"
+    extracted_audio = target / "nsynth-test" / "audio"
+
+    if extracted_audio.exists() and not force:
+        print(f"NSynth ya está disponible en: {extracted_audio}")
+        return extracted_audio
+
+    if force or not archive.exists():
+        print(f"Descargando NSynth test en: {archive}")
+        urllib.request.urlretrieve(NSYNTH_TEST_URL, archive)
+    else:
+        print(f"Archivo ya descargado: {archive}")
+
+    if extract:
+        print("Extrayendo NSynth...")
+        with tarfile.open(archive, "r:gz") as tar:
+            try:
+                tar.extractall(target, filter="data")
+            except TypeError:  # Python 3.10/3.11
+                tar.extractall(target)
+        if not extracted_audio.exists():
+            raise RuntimeError(f"La extracción terminó, pero no se encontró: {extracted_audio}")
+        print(f"NSynth listo en: {extracted_audio}")
+        return extracted_audio
+
+    return archive
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Descarga el subconjunto NSynth test.")
+    parser.add_argument("--target-dir", default=str(DATA_DIR / "nsynth"))
+    parser.add_argument("--no-extract", action="store_true")
+    parser.add_argument("--force", action="store_true")
+    args = parser.parse_args()
+    download_nsynth_test(args.target_dir, extract=not args.no_extract, force=args.force)
+
 
 if __name__ == "__main__":
-    download_nsynth_test()
+    main()

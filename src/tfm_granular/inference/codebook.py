@@ -1,37 +1,24 @@
-from ..common import *
-from ..models.encoder import reparameterize
-from ..models.vae_rnn_gan import VaeRnnGan
+"""Construcción de un codebook latente desde un DataLoader."""
+from __future__ import annotations
 
-CODEBOOK_PATH = os.path.join(os.environ.get("TFM_CODEBOOK_DIR", "checkpoints"), "codebook.pt")
+from pathlib import Path
+
+import torch
 
 
 @torch.no_grad()
-def build_codebook(model: VaeRnnGan, dataloader: DataLoader, use_mean: bool = True, device: str = "cpu", save_path: Optional[str] = None) -> torch.Tensor:
+def build_codebook(model, dataloader, device: str = "cpu", save_path: str | Path | None = None) -> torch.Tensor:
     model = model.to(device).eval()
-    all_z = []
-
+    chunks = []
     for batch in dataloader:
         batch = batch.to(device)
-        mu, logvar = model.encode(batch)
-        z = mu if use_mean else reparameterize(mu, logvar)
-        all_z.append(z.reshape(-1, z.shape[-1]).detach().cpu())
-
-    codebook = torch.cat(all_z, dim=0)
-
-    print(f"Codebook construido: {codebook.shape}")
-    print(f"  N latentes: {codebook.shape[0]:,}")
-    print(f"  dz: {codebook.shape[1]}")
-
+        mu, _ = model.encode(batch)
+        chunks.append(mu.reshape(-1, mu.shape[-1]).cpu())
+    if not chunks:
+        raise ValueError("No se pudo construir el codebook: DataLoader vacío.")
+    codebook = torch.cat(chunks, dim=0)
     if save_path is not None:
-        os.makedirs(os.path.dirname(save_path), exist_ok=True)
-        torch.save(codebook, save_path)
-        print(f"Codebook guardado en: {save_path}")
-
-    return codebook
-
-
-def load_codebook(path: str = CODEBOOK_PATH) -> torch.Tensor:
-    codebook = torch.load(path, map_location="cpu")
-    print(f"Codebook cargado desde: {path}")
-    print(f"Forma: {codebook.shape}")
+        path = Path(save_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        torch.save(codebook, path)
     return codebook

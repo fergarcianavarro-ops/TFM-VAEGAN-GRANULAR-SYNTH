@@ -1,0 +1,6 @@
+Metadata-Version: 2.4
+Name: tfm-granular
+Version: 0.2.0
+Summary: Sintetizador granular neuronal para TFM
+Author: Fernando García Navarro
+Requires-Python: <3.14,>=3.10
